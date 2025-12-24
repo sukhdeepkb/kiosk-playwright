@@ -1024,6 +1024,113 @@ async function pickDistinctCategories(page, n = 3) {
 }
 
 /* =========================================================
+   CUSTOM TIP HELPERS (CUSTOM IS PERCENT, NOT DOLLARS)
+========================================================= */
+
+async function openCustomTip(page) {
+  // Try common labels first
+  const candidates = [
+    /custom\s*tip/i,
+    /^custom$/i,
+    /other\s*(amount|tip)?/i,
+    /enter\s*(tip|amount)/i,
+  ];
+
+  for (const rx of candidates) {
+    const loc = page.locator(`text=${rx}`).first();
+    if (await loc.isVisible().catch(() => false)) {
+      await loc.click();
+      await page.waitForTimeout(700);
+      return true;
+    }
+  }
+
+  // Fallback: click any visible "Custom" text node
+  const anyCustom = page.locator('text=/custom/i').first();
+  if (await anyCustom.isVisible().catch(() => false)) {
+    await anyCustom.click();
+    await page.waitForTimeout(700);
+    return true;
+  }
+
+  return false;
+}
+
+async function enterCustomTipAmount(page, amountNumber) {
+  // Custom tip UI may open a modal / input on same screen.
+  // Find a visible input and type the value.
+  const inputs = page.locator('input, [role="textbox"], textarea');
+  const count = await inputs.count().catch(() => 0);
+
+  let target = null;
+  for (let i = 0; i < count; i++) {
+    const loc = inputs.nth(i);
+    if (await loc.isVisible().catch(() => false)) {
+      target = loc;
+      break;
+    }
+  }
+
+  if (!target) {
+    // Some UIs use a keypad only; try clicking a numeric keypad area as a last resort
+    // but fail loudly so we know the UI changed.
+    throw new Error('Custom tip input not found (no visible input/textbox).');
+  }
+
+  await target.click().catch(() => {});
+  await target.fill('').catch(() => {});
+  await target.type(String(amountNumber), { delay: 30 }).catch(async () => {
+    await target.fill(String(amountNumber));
+  });
+
+  // Try common confirmation buttons
+  const confirmTexts = [/apply/i, /done/i, /save/i, /^ok$/i, /confirm/i, /continue/i];
+  for (const rx of confirmTexts) {
+    const btn = page.getByRole('button', { name: rx }).first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click().catch(() => {});
+      await page.waitForTimeout(900);
+      return;
+    }
+  }
+
+  // Otherwise Enter to apply
+  await page.keyboard.press('Enter').catch(() => {});
+  await page.waitForTimeout(900);
+}
+
+// ✅ Custom tip is a PERCENT between 1-100
+async function expectCustomTipMath(page, { cartSubtotal, customTipPercent }) {
+  const taxFeesAfter = await getCheckoutTaxFees(page);
+  expect(taxFeesAfter, 'Tax & Fees should not be null after custom tip').not.toBeNull();
+
+  const tipUI = await getCheckoutTipAmount(page);
+  const orderUI = await getCheckoutOrderTotal(page);
+
+  expect(tipUI, 'Tip should not be null after custom tip').not.toBeNull();
+  expect(orderUI, 'Order Total should not be null after custom tip').not.toBeNull();
+
+  const expectedTip = round2(cartSubtotal * (customTipPercent / 100));
+  const expectedOrder = round2(cartSubtotal + taxFeesAfter + expectedTip);
+
+  console.log(
+    `🧾 Custom tip math (PERCENT) | Subtotal=${fmtMoney(cartSubtotal)} Tax&Fees=${fmtMoney(taxFeesAfter)} ` +
+    `Percent=${customTipPercent}% TipExpected=${fmtMoney(expectedTip)} TipUI=${fmtMoney(tipUI)} ` +
+    `OrderExpected=${fmtMoney(expectedOrder)} OrderUI=${fmtMoney(orderUI)}`
+  );
+
+  expect(
+    moneyEq(tipUI, expectedTip),
+    `Custom tip mismatch. Percent ${customTipPercent}% Subtotal ${fmtMoney(cartSubtotal)} Expected tip ${fmtMoney(expectedTip)} got ${fmtMoney(tipUI)}`
+  ).toBeTruthy();
+
+  expect(
+    moneyEq(orderUI, expectedOrder),
+    `Custom order total mismatch. Expected ${fmtMoney(expectedOrder)} got ${fmtMoney(orderUI)}`
+  ).toBeTruthy();
+}
+
+/* =========================================================
    TESTS
 ========================================================= */
 test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
@@ -1416,6 +1523,40 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
 
       expect(moneyEq(tip, expectedTip)).toBeTruthy();
       expect(moneyEq(orderTotal, expectedOrderTotal)).toBeTruthy();
+    });
+
+    // ✅ FIXED: Custom Tip = Custom PERCENT between 1-100
+    test(`${mode} - Selecting Custom Tip Updates Order Total`, async ({ page }) => {
+      await gotoWithRetry(page, URL);
+      await expectStartScreen(page);
+      await tapAnywhere(page);
+      await expectServiceSelection(page);
+
+      await page.getByRole('button', { name: mode }).click();
+      await expectMenuPage(page);
+
+      const added = await addOneRandomNonCustomItemFromAnyCategory(page);
+
+      await openCart(page);
+      const cartRoot = await getCartRoot(page);
+      const cartSubtotal = await getCartCheckoutTotalOrZero(page, cartRoot);
+
+      const checkoutBtn = cartRoot.locator('text=/Checkout\\s*\\$\\s*\\d+(?:\\.\\d{1,2})?/i').first();
+      await expect(checkoutBtn).toBeVisible({ timeout: 15000 });
+      await checkoutBtn.click();
+      await page.waitForTimeout(700);
+
+      await expectCheckoutPageLoaded(page, { addedItemName: added.itemName, cartSubtotal });
+
+      // Enter any percent between 1-100
+      const customPercent = Math.floor(Math.random() * 100) + 1;
+
+      const opened = await openCustomTip(page);
+      expect(opened, 'Could not find/open Custom Tip option').toBeTruthy();
+
+      await enterCustomTipAmount(page, customPercent);
+
+      await expectCustomTipMath(page, { cartSubtotal, customTipPercent: customPercent });
     });
 
     // ✅ Checkout back arrow returns safely (My Order OR Menu), then validates cart
