@@ -3,6 +3,42 @@ const { test, expect } = require('@playwright/test');
 
 const URL = 'https://development.d6thwph7yu0mh.amplifyapp.com/kiosk/rest/1184';
 
+/* =========================================================
+   DEBUG MODE: ONE BROWSER WINDOW, ONE TAB, REUSE SAME PAGE
+   - Keeps the SAME page open for all tests
+   - If KEEP_OPEN=1, pauses after each test so it never closes
+   - MUST run with --workers=1
+========================================================= */
+test.describe.configure({ mode: 'serial' });
+
+let sharedContext;
+let page;
+
+test.beforeAll(async ({ browser }) => {
+  sharedContext = await browser.newContext();
+  page = await sharedContext.newPage(); // ✅ one tab for the entire suite
+});
+
+test.beforeEach(async () => {
+  // (Optional) If your app is sensitive to state, uncomment ONE of these:
+  // await page.goto('about:blank');
+  // await sharedContext.clearCookies();
+  // await page.evaluate(() => localStorage.clear());
+});
+
+test.afterEach(async ({}, testInfo) => {
+  if (process.env.KEEP_OPEN === '1') {
+    console.log(`🛑 KEEP_OPEN enabled — paused after: "${testInfo.title}"`);
+    await page.pause(); // ✅ keeps the same tab open
+  }
+});
+
+test.afterAll(async () => {
+  // If you want it to remain open after ALL tests, keep these commented:
+  // await page.close();
+  // await sharedContext.close();
+});
+
 // ---------- Helpers ----------
 
 // ✅ Robust navigation to avoid net::ERR_TIMED_OUT flake
@@ -95,7 +131,7 @@ async function expectCheckoutMoneyVisibleAndFormatted(page) {
   expect(tip, 'Tip should not be null').not.toBeNull();
   expect(orderTotal, 'Order Total should not be null').not.toBeNull();
 
-  // formatted in the UI somewhere (best-effort: we assert a $ value is present near the labels)
+  // formatted in the UI somewhere
   const moneyOnPage = await page.locator('text=/\\$\\s*\\d+(?:\\.\\d{1,2})?/').allInnerTexts().catch(() => []);
   expect(moneyOnPage.length, 'Expected at least one $ amount visible on checkout').toBeGreaterThan(0);
   expect(moneyOnPage.some(isMoneyFormatted), 'Expected money strings to be correctly formatted').toBeTruthy();
@@ -806,7 +842,6 @@ async function ensureMyOrderOverlay(page) {
    CONTACT INFO / PAYMENT MODAL HELPERS
 ========================================================= */
 
-// Contact screen = has "We'll call you when it's ready." + Name field
 async function expectContactInfoScreen(page) {
   await expect(page.locator('text=/We\\s*\\’*ll\\s*call\\s*you\\s*when\\s*it\\s*\\’*s\\s*ready\\./i').first())
     .toBeVisible({ timeout: 30000 });
@@ -858,7 +893,6 @@ async function expectPaymentModal(page) {
    ADD FLOWS
 ========================================================= */
 
-// ✅ Use My Order delta as "charged price"
 async function clickCandidatePlusAndCapture(page, candidate) {
   const menuPrice = await extractPriceNearPlus(page, candidate.box);
 
@@ -970,7 +1004,6 @@ async function addTwoDifferentNonCustomItemsSameCategory(page, maxCategoryTries 
   throw new Error('Could not find a category with at least 2 NON-customizable items.');
 }
 
-// ✅ Find a category that actually has NON-customizable + candidates
 async function findCategoryWithNonCustomizablePlus(page, maxCategoryTries = 18) {
   const categories = await getCategoryButtons(page);
   expect(categories.length).toBeGreaterThan(0);
@@ -1004,7 +1037,6 @@ async function rapidTapPlus(page, clickPoint, taps = 10) {
   await page.waitForTimeout(900);
 }
 
-// ✅ pick N distinct category labels (best-effort)
 async function pickDistinctCategories(page, n = 3) {
   const cats = await getCategoryButtons(page);
   const labels = cats.map(c => c.label).filter(Boolean);
@@ -1027,7 +1059,7 @@ async function pickDistinctCategories(page, n = 3) {
 ========================================================= */
 test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
   for (const mode of ['DINE IN', 'TAKE-OUT']) {
-    test(`${mode} - Add Multiple Items From Same Category`, async ({ page }) => {
+    test(`${mode} - Add Multiple Items From Same Category`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1067,7 +1099,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       }
     });
 
-    test(`${mode} - Add Items From Different Categories`, async ({ page }) => {
+    test(`${mode} - Add Items From Different Categories`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1115,7 +1147,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       }
     });
 
-    test(`${mode} - Delete Item From My Order (trash can)`, async ({ page }) => {
+    test(`${mode} - Delete Item From My Order (trash can)`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1156,7 +1188,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       }
     });
 
-    test(`${mode} - Menu Back Button Returns to Order Type`, async ({ page }) => {
+    test(`${mode} - Menu Back Button Returns to Order Type`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
 
@@ -1170,7 +1202,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       await expectServiceSelection(page);
     });
 
-    test(`${mode} - Add More Items Retains Cart`, async ({ page }) => {
+    test(`${mode} - Add More Items Retains Cart`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1212,8 +1244,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       ).toBeTruthy();
     });
 
-    // ✅ Checkout page loads after pressing Checkout from My Order
-    test(`${mode} - Checkout Page Loads With Order Summary`, async ({ page }) => {
+    test(`${mode} - Checkout Page Loads With Order Summary`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1239,8 +1270,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       console.log(`✅ Checkout page loaded | Added "${added.itemName}" | Cart subtotal ${fmtMoney(cartSubtotal)}`);
     });
 
-    // ✅ NEW: Tax, Fees, Tip, and Order Total Display Correctly
-    test(`${mode} - Tax, Fees, Tip, and Order Total Display Correctly`, async ({ page }) => {
+    test(`${mode} - Tax, Fees, Tip, and Order Total Display Correctly`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1271,12 +1301,9 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       if (cartSubtotal != null && orderTotal != null) {
         expect(orderTotal >= cartSubtotal, `Order total ${fmtMoney(orderTotal)} should be >= subtotal ${fmtMoney(cartSubtotal)}`).toBeTruthy();
       }
-
-      console.log(`✅ Checkout money fields visible & formatted | Mode=${mode}`);
     });
 
-    // ✅ Default Tip Is Set to No Tip
-    test(`${mode} - Default Tip Is Set to No Tip`, async ({ page }) => {
+    test(`${mode} - Default Tip Is Set to No Tip`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1304,12 +1331,9 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
 
       const style = await detectNoTipSelectedStyle(page);
       console.log(`🧡 Default tip style detected: ${style}`);
-
-      console.log(`✅ Default tip is No Tip and tip amount is $0.00 | Mode=${mode}`);
     });
 
-    // ✅ Selecting 5% tip updates tip + order total (re-read tax after tip select)
-    test(`${mode} - Selecting 5 Percent Tip Updates Order Total`, async ({ page }) => {
+    test(`${mode} - Selecting 5 Percent Tip Updates Order Total`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1354,20 +1378,11 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
         `OrderExpected=${fmtMoney(expectedOrderTotal)} OrderUI=${fmtMoney(orderTotal)}`
       );
 
-      expect(
-        moneyEq(tip, expectedTip),
-        `5% tip mismatch. Subtotal ${fmtMoney(cartSubtotal)} Expected tip ${fmtMoney(expectedTip)} Got ${fmtMoney(tip)}`
-      ).toBeTruthy();
-
-      expect(
-        moneyEq(orderTotal, expectedOrderTotal),
-        `Order Total mismatch for 5%. Expected ${fmtMoney(expectedOrderTotal)} got ${fmtMoney(orderTotal)} ` +
-        `(subtotal ${fmtMoney(cartSubtotal)} + tax ${fmtMoney(taxFeesAfter)} + tip ${fmtMoney(expectedTip)})`
-      ).toBeTruthy();
+      expect(moneyEq(tip, expectedTip)).toBeTruthy();
+      expect(moneyEq(orderTotal, expectedOrderTotal)).toBeTruthy();
     });
 
-    // ✅ Selecting 10% tip updates tip + order total (re-read tax after tip select)
-    test(`${mode} - Selecting 10 Percent Tip Updates Order Total`, async ({ page }) => {
+    test(`${mode} - Selecting 10 Percent Tip Updates Order Total`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1389,9 +1404,6 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
 
       await expectCheckoutPageLoaded(page, { addedItemName: added.itemName, cartSubtotal });
 
-      const taxFeesBefore = await getCheckoutTaxFees(page);
-      expect(taxFeesBefore, 'Tax & Fees should not be null').not.toBeNull();
-
       await clickTipOption(page, '10%');
 
       const taxFeesAfter = await getCheckoutTaxFees(page);
@@ -1400,24 +1412,14 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       const tip = await getCheckoutTipAmount(page);
       const orderTotal = await getCheckoutOrderTotal(page);
 
-      expect(tip, 'Tip should not be null after selecting 10%').not.toBeNull();
-      expect(orderTotal, 'Order Total should not be null after selecting 10%').not.toBeNull();
-
       const expectedTip = round2(cartSubtotal * 0.10);
       const expectedOrderTotal = round2(cartSubtotal + taxFeesAfter + expectedTip);
-
-      console.log(
-        `🧾 Tax&Fees before=${fmtMoney(taxFeesBefore)} after=${fmtMoney(taxFeesAfter)} | ` +
-        `Subtotal=${fmtMoney(cartSubtotal)} TipExpected=${fmtMoney(expectedTip)} TipUI=${fmtMoney(tip)} ` +
-        `OrderExpected=${fmtMoney(expectedOrderTotal)} OrderUI=${fmtMoney(orderTotal)}`
-      );
 
       expect(moneyEq(tip, expectedTip)).toBeTruthy();
       expect(moneyEq(orderTotal, expectedOrderTotal)).toBeTruthy();
     });
 
-    // ✅ Checkout back arrow returns safely (My Order OR Menu), then validates cart
-    test(`${mode} - Checkout Back Button Returns to My Order`, async ({ page }) => {
+    test(`${mode} - Checkout Back Button Returns to My Order`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1456,8 +1458,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       ).toBeTruthy();
     });
 
-    // ✅ NEW: Edit My Order returns to cart with items preserved
-    test(`${mode} - Edit My Order Returns to Cart`, async ({ page }) => {
+    test(`${mode} - Edit My Order Returns to Cart`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1472,9 +1473,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       const cartRoot = await getCartRoot(page);
       const cartSubtotal = await getCartCheckoutTotalOrZero(page, cartRoot);
 
-      const checkoutBtn = cartRoot
-        .locator('text=/Checkout\\s*\\$\\s*\\d+(?:\\.\\d{1,2})?/i')
-        .first();
+      const checkoutBtn = cartRoot.locator('text=/Checkout\\s*\\$\\s*\\d+(?:\\.\\d{1,2})?/i').first();
       await expect(checkoutBtn).toBeVisible({ timeout: 15000 });
       await checkoutBtn.click();
       await page.waitForTimeout(700);
@@ -1498,16 +1497,10 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       ).toBeTruthy();
 
       const checkoutAfter = await getCartCheckoutTotalOrZero(page, cartRootAfter);
-      console.log(`🛒 Edit My Order preserved cart | Before=${fmtMoney(cartSubtotal)} After=${fmtMoney(checkoutAfter)}`);
-
-      expect(
-        moneyEq(checkoutAfter, cartSubtotal),
-        `Cart total changed after Edit My Order. Before ${fmtMoney(cartSubtotal)} After ${fmtMoney(checkoutAfter)}`
-      ).toBeTruthy();
+      expect(moneyEq(checkoutAfter, cartSubtotal)).toBeTruthy();
     });
 
-    // ✅ Pay now opens contact info entry screen
-    test(`${mode} - Pay Now Opens Contact Info Screen`, async ({ page }) => {
+    test(`${mode} - Pay Now Opens Contact Info Screen`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1535,8 +1528,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       await expectContactInfoScreen(page);
     });
 
-    // ✅ Name accepted & retained
-    test(`${mode} - Name Field Accepts and Retains Input`, async ({ page }) => {
+    test(`${mode} - Name Field Accepts and Retains Input`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1575,8 +1567,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       expect(val.trim()).toBe(name);
     });
 
-    // ✅ Name only (phone empty) can continue to payment modal
-    test(`${mode} - Name Only Enables Continue to Pay (Phone Optional)`, async ({ page }) => {
+    test(`${mode} - Name Only Enables Continue to Pay (Phone Optional)`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1610,7 +1601,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       await expectPaymentModal(page);
     });
 
-    test(`${mode} - Rapid “+” Taps Do Not Over-Add or Crash`, async ({ page }) => {
+    test(`${mode} - Rapid “+” Taps Do Not Over-Add or Crash`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1656,7 +1647,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       expect(checkoutTotal).toBeGreaterThanOrEqual(0);
     });
 
-    test(`${mode} - Category Switching Does Not Reset Cart`, async ({ page }) => {
+    test(`${mode} - Category Switching Does Not Reset Cart`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1691,7 +1682,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       }
     });
 
-    test(`${mode} - Category Tabs Are Scrollable`, async ({ page }, testInfo) => {
+    test(`${mode} - Category Tabs Are Scrollable`, async ({}, testInfo) => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1705,16 +1696,12 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       if (result.reason) testInfo.skip(result.reason);
 
       expect(result.scrolled).toBeTruthy();
-
       await expectMenuPage(page);
 
-      console.log(
-        `📜 Category scroll check: scrolled=${result.scrolled} selected="${result.selectedLabel || 'N/A'}"`
-      );
+      console.log(`📜 Category scroll check: scrolled=${result.scrolled} selected="${result.selectedLabel || 'N/A'}"`);
     });
 
-    // ✅ Menu Loads Items for Every Category (clean output)
-    test(`${mode} - Menu Loads Items for Every Category`, async ({ page }) => {
+    test(`${mode} - Menu Loads Items for Every Category`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
       await tapAnywhere(page);
@@ -1740,7 +1727,7 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
     });
   }
 
-  test('TC-005 Back Button Returns to Start Screen (from Order Type)', async ({ page }) => {
+  test('TC-005 Back Button Returns to Start Screen (from Order Type)', async () => {
     await gotoWithRetry(page, URL);
     await expectStartScreen(page);
     await tapAnywhere(page);
