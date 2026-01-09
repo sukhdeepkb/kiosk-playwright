@@ -616,6 +616,99 @@ async function clickAddMoreItems(page, cartRoot) {
   await txt.click();
   await page.waitForTimeout(700);
 }
+/* =========================================================
+   CANCEL ORDER (MENU PAGE) HELPERS
+========================================================= */
+
+// Bottom cancel button on menu page (robust: text/aria/position fallbacks)
+// Bottom cancel button on menu page (coordinate-based; works even if it's not a real <button>)
+async function clickMenuCancel(page) {
+  // 1) Try normal accessible button first (if it exists)
+  const byRole = page.getByRole('button', { name: /cancel/i }).first();
+  if (await byRole.isVisible().catch(() => false)) {
+    await byRole.click();
+    await page.waitForTimeout(400);
+    return;
+  }
+
+  // 2) Otherwise: click bottom-right (blue cancel) by coordinates
+  //    This bypasses DOM issues (canvas/div-only UI).
+  const { w, h } = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+
+  // Try a few close points (in case padding/safe area differs)
+  const points = [
+    { x: Math.floor(w * 0.94), y: Math.floor(h * 0.93) },
+    { x: Math.floor(w * 0.92), y: Math.floor(h * 0.93) },
+    { x: Math.floor(w * 0.95), y: Math.floor(h * 0.90) },
+  ];
+
+  for (const p of points) {
+    await page.mouse.click(p.x, p.y);
+    await page.waitForTimeout(500);
+
+    // If the cancel modal shows up, we're done
+    const yesBtn = page.getByRole('button', { name: /Yes,\s*Cancel\s*My\s*Order/i }).first();
+    const neverMind = page.locator('text=/Never\\s*Mind/i').first();
+
+    if (
+      (await yesBtn.isVisible().catch(() => false)) ||
+      (await neverMind.isVisible().catch(() => false))
+    ) {
+      return;
+    }
+  }
+
+  // 3) Last fallback: some builds have "Cancel" on bottom-left instead
+  const pointsLeft = [
+    { x: Math.floor(w * 0.08), y: Math.floor(h * 0.93) },
+    { x: Math.floor(w * 0.12), y: Math.floor(h * 0.93) },
+  ];
+
+  for (const p of pointsLeft) {
+    await page.mouse.click(p.x, p.y);
+    await page.waitForTimeout(500);
+
+    const yesBtn = page.getByRole('button', { name: /Yes,\s*Cancel\s*My\s*Order/i }).first();
+    const neverMind = page.locator('text=/Never\\s*Mind/i').first();
+
+    if (
+      (await yesBtn.isVisible().catch(() => false)) ||
+      (await neverMind.isVisible().catch(() => false))
+    ) {
+      return;
+    }
+  }
+
+  throw new Error('Cancel click failed: tried bottom-right and bottom-left coordinates but cancel modal did not appear.');
+}
+
+
+async function expectCancelConfirmModal(page) {
+  // Only require the actionable options; header/body copy can vary.
+  const yesBtn = page.getByRole('button', { name: /Yes,\s*Cancel\s*My\s*Order/i }).first();
+  const neverMind = page.locator('text=/Never\\s*Mind/i').first();
+
+  await expect(yesBtn).toBeVisible({ timeout: 15000 });
+  await expect(neverMind).toBeVisible({ timeout: 15000 });
+
+  return { yesBtn, neverMind };
+}
+
+
+async function clickNeverMindOnCancelModal(page) {
+  const { neverMind } = await expectCancelConfirmModal(page);
+  await neverMind.click();
+  await page.waitForTimeout(500);
+
+  // Modal should be gone
+  await expect(page.locator('text=/Are\\s*you\\s*sure\\s*\\?/i').first()).toHaveCount(0, { timeout: 15000 });
+}
+
+async function clickYesCancelMyOrder(page) {
+  const { yesBtn } = await expectCancelConfirmModal(page);
+  await yesBtn.click();
+  await page.waitForTimeout(700);
+}
 
 /* =========================================================
    CHECKOUT PAGE HELPERS
@@ -710,6 +803,131 @@ async function clickTipOption(page, label) {
   await expect(contains).toBeVisible({ timeout: 15000 });
   await contains.click();
   await page.waitForTimeout(700);
+}
+
+/* =========================================================
+   ✅ CHECKOUT ORDER TYPE TOGGLE HELPERS (Dine-In / Take-Out)
+   - Robust: uses a "selection score" comparison instead of boolean
+========================================================= */
+
+async function getCheckoutToggleLocators(page) {
+  // Prefer actual button roles
+  const dineInBtn = page.getByRole('button', { name: /dine-?\s*in/i }).first();
+  const takeOutBtn = page.getByRole('button', { name: /take-?\s*out/i }).first();
+
+  // Fallback: text nodes (we'll still score the nearest clickable ancestor)
+  const dineInText = page.locator('text=/^\\s*Dine-?\\s*In\\s*$/i').first();
+  const takeOutText = page.locator('text=/^\\s*Take-?\\s*Out\\s*$/i').first();
+
+  const dineIn = (await dineInBtn.count().catch(() => 0)) ? dineInBtn : dineInText;
+  const takeOut = (await takeOutBtn.count().catch(() => 0)) ? takeOutBtn : takeOutText;
+
+  return { dineIn, takeOut };
+}
+
+async function getToggleSelectionScore(locator) {
+  // This runs in the browser and returns a score based on styling + aria hints.
+  return await locator.evaluate((el) => {
+    function toNum(px) {
+      const n = parseFloat(String(px || '').replace('px', ''));
+      return Number.isFinite(n) ? n : 0;
+    }
+
+    function findClickable(node) {
+      let cur = node;
+      for (let i = 0; i < 8; i++) {
+        if (!cur) break;
+
+        const tag = (cur.tagName || '').toLowerCase();
+        const role = cur.getAttribute?.('role') || '';
+        const hasAria =
+          cur.getAttribute?.('aria-pressed') != null ||
+          cur.getAttribute?.('aria-selected') != null;
+
+        if (tag === 'button' || role === 'button' || hasAria) return cur;
+        cur = cur.parentElement;
+      }
+      return node;
+    }
+
+    const target = findClickable(el);
+
+    const ariaPressed = (target.getAttribute?.('aria-pressed') || '').toLowerCase();
+    const ariaSelected = (target.getAttribute?.('aria-selected') || '').toLowerCase();
+
+    const style = window.getComputedStyle(target);
+
+    const bg = (style.backgroundColor || '').toLowerCase();
+    const color = (style.color || '').toLowerCase();
+    const fw = style.fontWeight || '';
+
+    const borderTop = toNum(style.borderTopWidth);
+    const borderRight = toNum(style.borderRightWidth);
+    const borderBottom = toNum(style.borderBottomWidth);
+    const borderLeft = toNum(style.borderLeftWidth);
+
+    const outline = (style.outlineStyle || '').toLowerCase();
+    const boxShadow = (style.boxShadow || '').toLowerCase();
+
+    const cls = ((target.className || '') + '').toLowerCase();
+
+    let score = 0;
+
+    // Strong semantic signals
+    if (ariaPressed === 'true') score += 100;
+    if (ariaSelected === 'true') score += 100;
+
+    // Common class-name hints
+    if (cls.includes('active') || cls.includes('selected')) score += 40;
+
+    // Visual hints
+    const bgLooksReal = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
+    if (bgLooksReal) score += 12;
+
+    // Bold-ish text often indicates selection
+    const fwNum = parseInt(fw, 10);
+    if ((Number.isFinite(fwNum) && fwNum >= 600) || String(fw).toLowerCase() === 'bold') score += 8;
+
+    // Borders/underline indicator
+    const borderSum = borderTop + borderRight + borderBottom + borderLeft;
+    if (borderSum >= 2) score += 6;
+    if (borderBottom >= 2) score += 3;
+
+    // Outline / shadow sometimes used on selected pill
+    if (outline && outline !== 'none') score += 2;
+    if (boxShadow && boxShadow !== 'none') score += 2;
+
+    // Color isn’t as reliable, but can help slightly
+    if (color && color !== 'rgba(0, 0, 0, 0)') score += 1;
+
+    return score;
+  });
+}
+
+async function expectCheckoutToggleState(page, expected) {
+  const { dineIn, takeOut } = await getCheckoutToggleLocators(page);
+
+  await expect(dineIn, 'Dine-In toggle should be visible on Checkout').toBeVisible({ timeout: 15000 });
+  await expect(takeOut, 'Take-Out toggle should be visible on Checkout').toBeVisible({ timeout: 15000 });
+
+  const dineScore = await getToggleSelectionScore(dineIn);
+  const takeScore = await getToggleSelectionScore(takeOut);
+
+  console.log(`🍽️ Toggle scores | Dine-In=${dineScore} | Take-Out=${takeScore}`);
+
+  if (expected === 'take-out') {
+    expect(
+      takeScore > dineScore,
+      `Expected Take-Out to look more selected. Scores: Take-Out=${takeScore}, Dine-In=${dineScore}`
+    ).toBeTruthy();
+  } else if (expected === 'dine-in') {
+    expect(
+      dineScore > takeScore,
+      `Expected Dine-In to look more selected. Scores: Dine-In=${dineScore}, Take-Out=${takeScore}`
+    ).toBeTruthy();
+  } else {
+    throw new Error(`Unknown expected toggle state: ${expected}`);
+  }
 }
 
 async function detectNoTipSelectedStyle(page) {
@@ -922,7 +1140,6 @@ async function clickCandidatePlusAndCapture(page, candidate) {
     myOrderAfter,
   };
 }
-
 async function addOneRandomNonCustomItemFromAnyCategory(page, maxTries = 12, excludeCategoryLabel = null) {
   const categories = await getCategoryButtons(page);
   expect(categories.length).toBeGreaterThan(0);
@@ -1244,6 +1461,75 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       ).toBeTruthy();
     });
 
+
+test(`${mode} - TC-020 Selecting “Never Mind” Continues Order Flow`, async () => {
+  await gotoWithRetry(page, URL);
+  await expectStartScreen(page);
+
+  await tapAnywhere(page);
+  await expectServiceSelection(page);
+
+  await page.getByRole('button', { name: mode }).click();
+  await expectMenuPage(page);
+
+  // Add an item so we can verify cart/progress is preserved
+  const added = await addOneRandomNonCustomItemFromAnyCategory(page);
+  const before = await getMyOrderTotal(page);
+  expect(before).toBeGreaterThan(0);
+
+  await clickMenuCancel(page);
+  await expectCancelConfirmModal(page);
+
+  await clickNeverMindOnCancelModal(page);
+
+  // Should remain on menu page and keep cart progress
+  await expectMenuPage(page);
+  const after = await getMyOrderTotal(page);
+
+  console.log(`✅ Expected result: The popup closes and the user remains on the menu page with the cart and order progress preserved.`);
+  console.log(`🟦 Never Mind keeps order | Before=${fmtMoney(before)} After=${fmtMoney(after)} | Item="${added.itemName}"`);
+
+  expect(moneyEq(after, before)).toBeTruthy();
+});
+
+test(`${mode} - TC-021 Confirming Cancel Clears Cart and Returns to Home Screen`, async () => {
+  await gotoWithRetry(page, URL);
+  await expectStartScreen(page);
+
+  await tapAnywhere(page);
+  await expectServiceSelection(page);
+
+  await page.getByRole('button', { name: mode }).click();
+  await expectMenuPage(page);
+
+  // Add an item so "clear cart" is meaningful
+  await addOneRandomNonCustomItemFromAnyCategory(page);
+  const before = await getMyOrderTotal(page);
+  expect(before).toBeGreaterThan(0);
+
+  await clickMenuCancel(page);
+  await expectCancelConfirmModal(page);
+
+  await clickYesCancelMyOrder(page);
+
+  // Expected: back to home/start screen
+  await expectStartScreen(page);
+
+  // Verify cart is cleared by starting again and checking My Order
+  await tapAnywhere(page);
+  await expectServiceSelection(page);
+
+  await page.getByRole('button', { name: mode }).click();
+  await expectMenuPage(page);
+
+  const after = await getMyOrderTotal(page);
+
+  console.log(`✅ Expected result: The cart is cleared and the user is redirected to the home/start screen.`);
+  console.log(`🗑️ Cancel confirmed | Before=${fmtMoney(before)} After restart MyOrder=${fmtMoney(after)}`);
+
+  expect(moneyEq(after, 0)).toBeTruthy();
+});
+
     test(`${mode} - Checkout Page Loads With Order Summary`, async () => {
       await gotoWithRetry(page, URL);
       await expectStartScreen(page);
@@ -1268,6 +1554,96 @@ test.describe('Kiosk Web E2E (Dine In vs Take-Out)', () => {
       await expectCheckoutPageLoaded(page, { addedItemName: added.itemName, cartSubtotal });
 
       console.log(`✅ Checkout page loaded | Added "${added.itemName}" | Cart subtotal ${fmtMoney(cartSubtotal)}`);
+    });
+
+    /* =========================================================
+       ✅ NEW TESTS: TC-016 + TC-017 (Checkout toggle)
+    ========================================================= */
+
+    test(`${mode} - TC-016 Switching to Take-Out Updates Selection State`, async () => {
+      await gotoWithRetry(page, URL);
+      await expectStartScreen(page);
+      await tapAnywhere(page);
+      await expectServiceSelection(page);
+
+      // Start flow
+      await page.getByRole('button', { name: mode }).click();
+      await expectMenuPage(page);
+
+      const added = await addOneRandomNonCustomItemFromAnyCategory(page);
+
+      await openCart(page);
+      const cartRoot = await getCartRoot(page);
+      const cartSubtotal = await getCartCheckoutTotalOrZero(page, cartRoot);
+
+      const checkoutBtn = cartRoot.locator('text=/Checkout\\s*\\$\\s*\\d+(?:\\.\\d{1,2})?/i').first();
+      await expect(checkoutBtn).toBeVisible({ timeout: 15000 });
+      await checkoutBtn.click();
+      await page.waitForTimeout(700);
+
+      await expectCheckoutPageLoaded(page, { addedItemName: added.itemName, cartSubtotal });
+
+      // Tap Take-Out + assert
+      const takeOutBtn = page.getByRole('button', { name: /take-?\s*out/i }).first();
+if (await takeOutBtn.isVisible().catch(() => false)) {
+  await takeOutBtn.click();
+} else {
+  const { takeOut } = await getCheckoutToggleLocators(page);
+  await takeOut.click();
+}
+
+      await page.waitForTimeout(400);
+
+      // Expected Result: Take-Out is selected and highlighted while Dine-In is unselected.
+      await expectCheckoutToggleState(page, 'take-out');
+    });
+
+    test(`${mode} - TC-017 Switching to Dine-In Updates Selection State`, async () => {
+      await gotoWithRetry(page, URL);
+      await expectStartScreen(page);
+      await tapAnywhere(page);
+      await expectServiceSelection(page);
+
+      // Start flow
+      await page.getByRole('button', { name: mode }).click();
+      await expectMenuPage(page);
+
+      const added = await addOneRandomNonCustomItemFromAnyCategory(page);
+
+      await openCart(page);
+      const cartRoot = await getCartRoot(page);
+      const cartSubtotal = await getCartCheckoutTotalOrZero(page, cartRoot);
+
+      const checkoutBtn = cartRoot.locator('text=/Checkout\\s*\\$\\s*\\d+(?:\\.\\d{1,2})?/i').first();
+      await expect(checkoutBtn).toBeVisible({ timeout: 15000 });
+      await checkoutBtn.click();
+      await page.waitForTimeout(700);
+
+      await expectCheckoutPageLoaded(page, { addedItemName: added.itemName, cartSubtotal });
+
+      // Force a known opposite selection first, then select Dine-In
+      const takeOutBtn = page.getByRole('button', { name: /take-?\s*out/i }).first();
+const dineInBtn = page.getByRole('button', { name: /dine-?\s*in/i }).first();
+
+if (await takeOutBtn.isVisible().catch(() => false)) {
+  await takeOutBtn.click().catch(() => {});
+} else {
+  const { takeOut } = await getCheckoutToggleLocators(page);
+  await takeOut.click().catch(() => {});
+}
+await page.waitForTimeout(250);
+
+if (await dineInBtn.isVisible().catch(() => false)) {
+  await dineInBtn.click();
+} else {
+  const { dineIn } = await getCheckoutToggleLocators(page);
+  await dineIn.click();
+}
+
+      await page.waitForTimeout(400);
+
+      // Expected Result: Dine-In is selected and highlighted while Take-Out is unselected.
+      await expectCheckoutToggleState(page, 'dine-in');
     });
 
     test(`${mode} - Tax, Fees, Tip, and Order Total Display Correctly`, async () => {
