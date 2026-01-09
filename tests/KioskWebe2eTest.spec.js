@@ -1736,6 +1736,7 @@ if (await dineInBtn.isVisible().catch(() => false)) {
 
       await clickTipOption(page, '5%');
 
+      
       const taxFeesAfter = await getCheckoutTaxFees(page);
       expect(taxFeesAfter, 'Tax & Fees should not be null after selecting tip').not.toBeNull();
 
